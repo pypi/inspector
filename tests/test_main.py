@@ -111,3 +111,55 @@ def test_versions(monkeypatch):
             h2_paren_link="https://pypi.org/project/foo",
         )
     ]
+
+
+DIST = "/project/foo/1.0/packages/ab/cd/ef/foo-1.0-py3-none-any.whl/"
+
+
+@pytest.mark.parametrize(
+    "path,rate",
+    [
+        ("/", 0.1),
+        ("/project/foo/", 0.1),
+        ("/project/foo/1.0/", 0.1),
+        (DIST, 0.1),
+        (DIST + "six.py", 0.02),
+        (DIST + "pkg/", 0.02),
+        (DIST + "pkg/mod.py", 0.02),
+        ("/_health/", 0),
+        ("/robots.txt", 0),
+        ("/static/style.css", 0),
+        # Redirects to the trailing-slash URL
+        ("/project/foo", 0),
+        # Not found
+        ("/wp-login.php", 0),
+        ("", 0),
+        ("/project/" + "a/" * 2000, 0),
+    ],
+)
+def test_traces_sampler(path, rate):
+    assert inspector.main.traces_sampler({"wsgi_environ": {"PATH_INFO": path}}) == rate
+
+
+@pytest.mark.parametrize(
+    "sampling_context",
+    [{}, {"wsgi_environ": None}, {"wsgi_environ": {}}],
+)
+def test_traces_sampler_without_path(sampling_context):
+    assert inspector.main.traces_sampler(sampling_context) == 0
+
+
+def test_traces_sampler_ignores_incoming_traces():
+    environ = {
+        "PATH_INFO": DIST + "six.py",
+        "HTTP_SENTRY_TRACE": "0123456789abcdef0123456789abcdef-0123456789abcdef-1",
+        "HTTP_BAGGAGE": "sentry-sample_rand=0.0",
+    }
+    assert inspector.main.traces_sampler({"wsgi_environ": environ}) == 0
+
+
+def test_traces_sample_rates_are_valid():
+    endpoints = set(inspector.main.app.view_functions)
+    for endpoint, rate in inspector.main.TRACES_SAMPLE_RATES.items():
+        assert endpoint in endpoints
+        assert 0 < rate <= 1

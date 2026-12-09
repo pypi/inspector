@@ -142,15 +142,30 @@ def decode_with_fallback(content_bytes):
     return None
 
 
+# Per-endpoint trace rates; unlisted endpoints and unmatched paths aren't traced.
+TRACES_SAMPLE_RATES = {
+    "index": 0.1,
+    "versions": 0.1,
+    "distributions": 0.1,
+    "distribution": 0.1,
+    "file": 0.02,
+}
+
+
 def traces_sampler(sampling_context):
     """
     Filter out noisy transactions.
     See https://github.com/getsentry/sentry-python/discussions/1569
     """
-    path = sampling_context.get("wsgi_environ", {}).get("PATH_INFO", None)
-    if path and path == "/_health/":
+    environ = sampling_context.get("wsgi_environ") or {}
+    # Nothing traces into us; incoming trace headers can force sampling.
+    if "HTTP_SENTRY_TRACE" in environ:
         return 0
-    return 1
+    try:
+        endpoint, _ = app.url_map.bind("").match(environ.get("PATH_INFO", ""))
+    except Exception:
+        return 0
+    return TRACES_SAMPLE_RATES.get(endpoint, 0)
 
 
 if SENTRY_DSN := os.environ.get("SENTRY_DSN"):
