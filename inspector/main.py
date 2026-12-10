@@ -1,12 +1,15 @@
+import logging
 import os
 import urllib.parse
 
 import gunicorn.http.errors
+import requests
 import sentry_sdk
 
 from flask import Flask, Response, abort, redirect, render_template, request, url_for
 from packaging.utils import canonicalize_name
 from sentry_sdk.integrations.flask import FlaskIntegration
+from werkzeug.exceptions import HTTPException
 
 from .analysis.checks import basic_details
 from .deob import decompile, disassemble
@@ -14,6 +17,8 @@ from .distribution import _get_dist
 from .errors import InspectorError
 from .legacy import parse
 from .utilities import pypi_report_form, requests_session
+
+logger = logging.getLogger(__name__)
 
 
 def _is_likely_text(decoded_str):
@@ -188,6 +193,23 @@ def handle_bad_request(e):
     return abort(400)
 
 
+@app.errorhandler(503)
+def handle_service_unavailable(e: HTTPException) -> tuple[str, int]:
+    return render_template("503.html"), 503
+
+
+def _pypi_get(url: str) -> requests.Response | None:
+    """Return PyPI's 200 or 404 response, else None."""
+    try:
+        resp = requests_session().get(url)
+    except requests.RequestException as exc:
+        logger.warning("PyPI request to %r failed: %r", url, exc)
+        return None
+    if resp.status_code not in (200, 404):
+        return None
+    return resp
+
+
 @app.route("/")
 def index():
     if project := request.args.get("project"):
@@ -203,14 +225,14 @@ def versions(project_name):
             url_for("versions", project_name=canonicalize_name(project_name)), 301
         )
 
-    resp = requests_session().get(f"https://pypi.org/pypi/{project_name}/json")
+    resp = _pypi_get(f"https://pypi.org/pypi/{project_name}/json")
     pypi_project_url = f"https://pypi.org/project/{project_name}"
 
+    if resp is None:
+        return abort(503)
     # Self-host 404 page to mitigate iframe embeds
     if resp.status_code == 404:
         return render_template("404.html")
-    if resp.status_code != 200:
-        return redirect(pypi_project_url, 307)
 
     releases = resp.json()["releases"]
     sorted_releases = {
@@ -240,10 +262,10 @@ def distributions(project_name, version):
             301,
         )
 
-    resp = requests_session().get(
-        f"https://pypi.org/pypi/{project_name}/{version}/json"
-    )
-    if resp.status_code != 200:
+    resp = _pypi_get(f"https://pypi.org/pypi/{project_name}/{version}/json")
+    if resp is None:
+        return abort(503)
+    if resp.status_code == 404:
         return redirect(f"/project/{project_name}/")
 
     dist_urls = [
@@ -288,15 +310,17 @@ def distribution(project_name, version, first, second, rest, distname):
         return abort(400)
 
     h2_paren = "View this project on PyPI"
-    resp = requests_session().get(f"https://pypi.org/pypi/{project_name}/json")
-    if resp.status_code == 404:
+    resp = _pypi_get(f"https://pypi.org/pypi/{project_name}/json")
+    if resp is None:
+        h2_paren = "⚠️ PyPI unavailable"
+    elif resp.status_code == 404:
         h2_paren = "❌ Project no longer on PyPI"
 
     h3_paren = "View this release on PyPI"
-    resp = requests_session().get(
-        f"https://pypi.org/pypi/{project_name}/{version}/json"
-    )
-    if resp.status_code == 404:
+    resp = _pypi_get(f"https://pypi.org/pypi/{project_name}/{version}/json")
+    if resp is None:
+        h3_paren = "⚠️ PyPI unavailable"
+    elif resp.status_code == 404:
         h3_paren = "❌ Release no longer on PyPI"
 
     if dist:
@@ -341,15 +365,17 @@ def file(project_name, version, first, second, rest, distname, filepath):
         )
 
     h2_paren = "View this project on PyPI"
-    resp = requests_session().get(f"https://pypi.org/pypi/{project_name}/json")
-    if resp.status_code == 404:
+    resp = _pypi_get(f"https://pypi.org/pypi/{project_name}/json")
+    if resp is None:
+        h2_paren = "⚠️ PyPI unavailable"
+    elif resp.status_code == 404:
         h2_paren = "❌ Project no longer on PyPI"
 
     h3_paren = "View this release on PyPI"
-    resp = requests_session().get(
-        f"https://pypi.org/pypi/{project_name}/{version}/json"
-    )
-    if resp.status_code == 404:
+    resp = _pypi_get(f"https://pypi.org/pypi/{project_name}/{version}/json")
+    if resp is None:
+        h3_paren = "⚠️ PyPI unavailable"
+    elif resp.status_code == 404:
         h3_paren = "❌ Release no longer on PyPI"
 
     dist = _get_dist(first, second, rest, distname)
