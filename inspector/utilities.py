@@ -2,6 +2,8 @@ import urllib.parse
 
 import requests
 
+from requests.adapters import HTTPAdapter, Retry
+
 
 def mailto_report_link(project_name, version, file_path, request_url):
     """
@@ -57,6 +59,10 @@ def requests_session(custom_user_agent: str = "inspector.pypi.io") -> requests.S
         {
             "User-Agent": custom_user_agent,
         }
+    )
+    session.mount(
+        "https://pypi.org/",
+        HTTPAdapter(max_retries=Retry(total=1, respect_retry_after_header=False)),
     )
 
     return session

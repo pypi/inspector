@@ -1,7 +1,9 @@
 import pretend
 import pytest
+import requests
 
 import inspector.main
+import inspector.utilities
 
 
 @pytest.mark.parametrize(
@@ -114,6 +116,75 @@ def test_versions(monkeypatch):
 
 
 DIST = "/project/foo/1.0/packages/ab/cd/ef/foo-1.0-py3-none-any.whl/"
+
+PYPI_FAILURES = [
+    pytest.param(pretend.raiser(requests.ConnectionError("reset")), id="connection"),
+    pytest.param(
+        pretend.raiser(requests.exceptions.ChunkedEncodingError("reset")),
+        id="chunked",
+    ),
+    pytest.param(lambda url: pretend.stub(status_code=503), id="503-response"),
+]
+
+
+def _stub_pypi(monkeypatch, get):
+    monkeypatch.setattr(
+        inspector.main, "requests_session", lambda: pretend.stub(get=get)
+    )
+
+
+@pytest.mark.parametrize("get", PYPI_FAILURES)
+@pytest.mark.parametrize("path", [DIST, DIST + "six.py"])
+def test_pypi_unavailable_labels(monkeypatch, path, get):
+    _stub_pypi(monkeypatch, get)
+    dist = pretend.stub(namelist=lambda: ["six.py"], contents=lambda f: b"x = 1\n")
+    monkeypatch.setattr(inspector.main, "_get_dist", lambda *a: dist)
+    monkeypatch.setattr(inspector.main, "basic_details", lambda *a: [])
+    render_template = pretend.call_recorder(lambda *a, **kw: "")
+    monkeypatch.setattr(inspector.main, "render_template", render_template)
+
+    resp = inspector.main.app.test_client().get(path)
+
+    assert resp.status_code == 200
+    (call,) = render_template.calls
+    assert call.kwargs["h2_paren"] == "⚠️ PyPI unavailable"
+    assert call.kwargs["h3_paren"] == "⚠️ PyPI unavailable"
+
+
+@pytest.mark.parametrize("get", PYPI_FAILURES)
+@pytest.mark.parametrize("path", ["/project/foo/", "/project/foo/1.0/"])
+def test_pypi_unavailable_page(monkeypatch, path, get):
+    _stub_pypi(monkeypatch, get)
+
+    resp = inspector.main.app.test_client().get(path)
+
+    assert resp.status_code == 503
+    assert "PYPI UNAVAILABLE" in resp.text
+
+
+def test_pypi_failure_logged_escaped(monkeypatch, caplog):
+    _stub_pypi(monkeypatch, pretend.raiser(requests.ConnectionError("reset")))
+
+    inspector.main.app.test_client().get("/project/foo/1%0d%0aFAKE/")
+
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert "\r" not in record.getMessage()
+    assert "1\\r\\nFAKE" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    "url,total,respect_retry_after",
+    [
+        ("https://pypi.org/pypi/foo/json", 1, False),
+        ("https://files.pythonhosted.org/packages/ab/cd/ef/foo.whl", 0, True),
+        ("https://pypi.org.example.com/pypi/foo/json", 0, True),
+    ],
+)
+def test_requests_session_retries_only_pypi(url, total, respect_retry_after):
+    retries = inspector.utilities.requests_session().get_adapter(url).max_retries
+    assert retries.total == total
+    assert retries.respect_retry_after_header is respect_retry_after
 
 
 @pytest.mark.parametrize(
