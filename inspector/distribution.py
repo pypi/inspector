@@ -40,6 +40,8 @@ class ZipDistribution(Distribution):
             return self.zipfile.read(filepath)
         except KeyError:
             raise FileNotFoundError
+        except (zipfile.BadZipFile, zlib.error, EOFError):
+            raise BadFileError("Bad zipfile")
 
 
 class TarGzDistribution(Distribution):
